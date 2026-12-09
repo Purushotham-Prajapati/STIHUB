@@ -6,7 +6,7 @@ import imagekit from '../config/imagekit.js';
 // @access  Public
 export const getSliderItems = async (req, res) => {
     try {
-        const items = await SliderItem.find({ active: true }).sort({ order: 1 });
+        const items = await SliderItem.find({ active: true }).sort({ order: 1 }).lean();
         res.json(items);
     } catch (error) {
         res.status(500).json({ message: 'Failed to fetch slider items' });

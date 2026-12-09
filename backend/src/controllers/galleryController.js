@@ -54,7 +54,7 @@ export const getGalleryItems = async (req, res) => {
         // If category is provided, use FIFO (oldest first), else use default LIFO (newest first)
         const sort = normalizedCategory ? { createdAt: 1 } : { createdAt: -1 };
 
-        const items = await GalleryItem.find(query).sort(sort);
+        const items = await GalleryItem.find(query).sort(sort).lean();
         res.json(items);
     } catch (error) {
         console.error("Gallery fetch error:", error);
@@ -636,9 +636,9 @@ export const deleteGalleryItem = async (req, res) => {
 // @desc    Get Google Drive OAuth URL for admin authorization
 // @route   GET /api/gallery/google-auth-url
 // @access  Public
-export const getGoogleAuthUrl = (req, res) => {
+export const getGoogleAuthUrl = async (req, res) => {
     try {
-        const url = getOAuth2AuthUrl();
+        const url = await getOAuth2AuthUrl();
         // If accessed directly from browser address bar or link, redirect immediately to Google
         if (req.query.redirect === 'true' || req.headers.accept?.includes('text/html')) {
             return res.redirect(url);
@@ -757,7 +757,7 @@ const getDriveVideoMeta = async (fileId) => {
     }
 
     const errors = [];
-    const readClients = getDriveReadClients();
+    const readClients = await getDriveReadClients();
 
     // Try authenticated Google Drive API clients first (Service Account -> OAuth2)
     for (const { type, client } of readClients) {
@@ -816,7 +816,7 @@ const getDriveVideoMeta = async (fileId) => {
 };
 
 const openDriveMediaStream = async (fileId, rangeHeader, preferredSource) => {
-    const readClients = getDriveReadClients();
+    const readClients = await getDriveReadClients();
     const candidates = [
         ...readClients.map(({ type, client }) => ({ type, client })),
         { type: 'public-cdn', client: null },

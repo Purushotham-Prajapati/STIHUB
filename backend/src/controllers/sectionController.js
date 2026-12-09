@@ -6,7 +6,7 @@ import Section from '../models/Section.js';
 export const getSections = async (req, res) => {
     try {
         const query = req.query.targetPage ? { targetPage: req.query.targetPage } : {};
-        const sections = await Section.find(query).sort({ order: 1, createdAt: -1 });
+        const sections = await Section.find(query).sort({ order: 1, createdAt: -1 }).lean();
         res.json(sections);
     } catch (error) {
         console.error("Section fetch error:", error);

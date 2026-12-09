@@ -9,7 +9,7 @@ const Loading = () => (
                 <div className="absolute inset-0 w-16 h-16 border-4 border-transparent border-t-yellow-400 rounded-full animate-spin mx-auto mt-2 ml-2"></div>
             </div>
             <div className="flex items-center justify-center">
-                <img src="favicon.png" alt=""className='h-20' />
+                <img src="/favicon.png" alt="STI HUB Logo" className="h-20" />
             </div>
             <h2 className="text-2xl font-bold mb-2 text-white">STI HUB</h2>
             <p className="text-blue-200">Loading...</p>

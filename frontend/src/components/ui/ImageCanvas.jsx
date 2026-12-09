@@ -2,6 +2,7 @@ import React, { useEffect, useCallback } from 'react';
 import { X, ChevronLeft, ChevronRight, Image as ImageIcon, Video } from 'lucide-react';
 import CustomVideoPlayer from './CustomVideoPlayer';
 import { getVideoPlaybackConfig } from '../../utils/videoUtils';
+import { optimizeImageUrl } from '../../utils/imageUtils';
 
 const ImageCanvas = ({ 
     isOpen, 
@@ -86,8 +87,9 @@ const ImageCanvas = ({
                         )
                     ) : (
                         <img
-                            src={currentImage.imageUrl}
+                            src={optimizeImageUrl(currentImage.imageUrl, { width: 1600, quality: 85 })}
                             alt={currentImage.title}
+                            decoding="async"
                             className="max-w-full max-h-[80vh] object-contain transition-all duration-500"
                             key={currentImage._id}
                         />

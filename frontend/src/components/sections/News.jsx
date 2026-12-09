@@ -4,6 +4,7 @@ import Section from '../common/Section';
 import SectionTitle from '../common/SectionTitle';
 import AnimatedCard from '../ui/AnimatedCard';
 import { api } from '../../context/AuthContext';
+import { getHomeBootstrapData } from '../../utils/homeDataCache';
 
 const News = () => {
     const [news, setNews] = useState([]);
@@ -13,8 +14,15 @@ const News = () => {
     useEffect(() => {
         const fetchNews = async () => {
             try {
-                const { data } = await api.get('/news');
-                setNews(data);
+                let data = null;
+                try {
+                    const home = await getHomeBootstrapData();
+                    data = home?.news;
+                } catch {
+                    const res = await api.get('/news');
+                    data = res.data;
+                }
+                setNews(Array.isArray(data) ? data : []);
             } catch (error) {
                 console.error('Fetch news error:', error);
             } finally {

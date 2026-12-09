@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { invalidateHomeDataCache } from '../../utils/homeDataCache';
 import { useNavigate } from 'react-router-dom';
 import { LogOut, Image as ImageIcon, Layout, PlusCircle, Users, Newspaper, Briefcase } from 'lucide-react';
 import GalleryManager from './GalleryManager';
@@ -13,6 +14,10 @@ const Dashboard = () => {
     const { logout, user } = useAuth();
     const navigate = useNavigate();
     const [activeTab, setActiveTab] = useState('gallery');
+
+    useEffect(() => () => {
+        invalidateHomeDataCache();
+    }, []);
 
     const handleLogout = async () => {
         await logout();

@@ -4,6 +4,8 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import Section from '../common/Section';
 import { galleryCanvas as fallbackImages } from '../../constants/data';
 import { api } from '../../context/AuthContext';
+import { getHomeBootstrapData } from '../../utils/homeDataCache';
+import { optimizeImageUrl } from '../../utils/imageUtils';
 
 const Gallery = () => {
     const [images, setImages] = useState([]);
@@ -12,9 +14,16 @@ const Gallery = () => {
 
     const fetchSliderImages = async () => {
         try {
-            const { data } = await api.get('/slider-items');
+            let data = null;
+            try {
+                const home = await getHomeBootstrapData();
+                data = home?.sliders;
+            } catch {
+                const res = await api.get('/slider-items');
+                data = res.data;
+            }
             if (data && data.length > 0) {
-                setImages(data.map(item => item.imageUrl));
+                setImages(data.map(item => optimizeImageUrl(item.imageUrl, { width: 960, quality: 78 })));
             } else {
                 setImages(fallbackImages);
             }
@@ -65,6 +74,9 @@ const Gallery = () => {
                                 <img
                                     src={img}
                                     alt={`Gallery item ${i + 1}`}
+                                    loading={i <= 2 || Math.abs(i - current) <= 2 ? 'eager' : 'lazy'}
+                                    fetchPriority={i === 0 ? 'high' : 'auto'}
+                                    decoding="async"
                                     className="w-full h-full object-contain md:object-cover rounded-xl md:rounded-2xl"
                                 />
                                 <div className="absolute inset-0 bg-gradient-to-t from-black/30 to-transparent rounded-xl md:rounded-2xl"></div>

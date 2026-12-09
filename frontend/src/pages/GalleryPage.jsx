@@ -22,6 +22,7 @@ import SEO from '../components/seo/SEO';
 import ImageCanvas from '../components/ui/ImageCanvas';
 import CustomVideoPlayer from '../components/ui/CustomVideoPlayer';
 import { getApiBase, getVideoPlaybackConfig } from '../utils/videoUtils';
+import { optimizeImageUrl } from '../utils/imageUtils';
 
 const API_BASE = getApiBase();
 
@@ -193,10 +194,11 @@ const GalleryPage = () => {
                                             <>
                                                 {item.thumbnailUrl ? (
                                                     <img
-                                                        src={item.thumbnailUrl}
+                                                        src={optimizeImageUrl(item.thumbnailUrl, { width: index % 5 === 0 ? 960 : 640, quality: 76 })}
                                                         alt={item.title}
                                                         className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110"
                                                         loading="lazy"
+                                                        decoding="async"
                                                     />
                                                 ) : (
                                                     <div className="w-full h-full bg-gradient-to-br from-gray-800 via-gray-900 to-black flex items-center justify-center">
@@ -245,10 +247,11 @@ const GalleryPage = () => {
                                             /* ---- IMAGE CARD ---- */
                                             <>
                                                 <img
-                                                    src={item.imageUrl}
+                                                    src={optimizeImageUrl(item.imageUrl, { width: index % 5 === 0 ? 960 : 640, quality: 76 })}
                                                     alt={item.title}
                                                     className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110"
                                                     loading="lazy"
+                                                    decoding="async"
                                                 />
                                                 <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex flex-col justify-end p-6">
                                                     <div className="transform translate-y-4 group-hover:translate-y-0 transition-transform duration-300">
@@ -495,7 +498,7 @@ const GalleryPage = () => {
                                                 >
                                                     <div className="relative w-16 h-11 rounded-lg overflow-hidden bg-black shrink-0">
                                                         {v.thumbnailUrl ? (
-                                                            <img src={v.thumbnailUrl} alt={v.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                                                            <img src={optimizeImageUrl(v.thumbnailUrl, { width: 240, quality: 75 })} alt={v.title} loading="lazy" decoding="async" className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
                                                         ) : (
                                                             <div className="w-full h-full flex items-center justify-center text-gray-600">
                                                                 <Film size={16} />

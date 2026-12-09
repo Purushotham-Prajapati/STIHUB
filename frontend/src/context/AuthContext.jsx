@@ -22,38 +22,55 @@ const AuthContext = createContext();
 export const useAuth = () => useContext(AuthContext);
 
 export const AuthProvider = ({ children }) => {
-    const [user, setUser] = useState(null);
-    const [loading, setLoading] = useState(true);
+    const isAdminRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/sti-');
+    const hasAdminHint = typeof window !== 'undefined' && sessionStorage.getItem('stihub_admin_session') === '1';
 
-    // Check if admin is already logged in on mount
+    const [user, setUser] = useState(null);
+    const [loading, setLoading] = useState(isAdminRoute || hasAdminHint);
+    const [checked, setChecked] = useState(false);
+
+    const checkAuth = async () => {
+        setLoading(true);
+        try {
+            const { data } = await api.get('/auth/check');
+            setUser(data);
+            try { sessionStorage.setItem('stihub_admin_session', '1'); } catch {}
+        } catch {
+            setUser(null);
+            try { sessionStorage.removeItem('stihub_admin_session'); } catch {}
+        } finally {
+            setLoading(false);
+            setChecked(true);
+        }
+    };
+
+    // Only verify admin session on admin routes or when an admin session hint exists;
+    // never block public Home/Gallery visitors behind a cold-start auth round-trip.
     useEffect(() => {
-        const checkAuth = async () => {
-            try {
-                const { data } = await api.get('/auth/check');
-                setUser(data);
-            } catch (error) {
-                setUser(null);
-            } finally {
-                setLoading(false);
-            }
-        };
-        checkAuth();
-    }, []);
+        if (isAdminRoute || hasAdminHint) {
+            checkAuth();
+        }
+    }, [isAdminRoute, hasAdminHint]);
 
     const login = async (email, password) => {
         const { data } = await api.post('/auth/login', { email, password });
         setUser(data);
+        setChecked(true);
+        setLoading(false);
+        try { sessionStorage.setItem('stihub_admin_session', '1'); } catch {}
         return data;
     };
 
     const logout = async () => {
         await api.post('/auth/logout');
         setUser(null);
+        setChecked(true);
+        try { sessionStorage.removeItem('stihub_admin_session'); } catch {}
     };
 
     return (
-        <AuthContext.Provider value={{ user, login, logout, loading }}>
-            {!loading && children}
+        <AuthContext.Provider value={{ user, login, logout, loading, checked, checkAuth }}>
+            {children}
         </AuthContext.Provider>
     );
 };

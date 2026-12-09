@@ -1,11 +1,12 @@
 
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
 import Section from '../common/Section';
 import SectionTitle from '../common/SectionTitle';
 import AnimatedCard from '../ui/AnimatedCard';
 import ImageCanvas from '../ui/ImageCanvas';
 import { api } from '../../context/AuthContext';
+import { getHomeBootstrapData } from '../../utils/homeDataCache';
+import { optimizeImageUrl } from '../../utils/imageUtils';
 
 const CommunityEngagement = () => {
     const [cards, setCards] = useState([]);
@@ -20,8 +21,15 @@ const CommunityEngagement = () => {
     useEffect(() => {
         const fetchCards = async () => {
             try {
-                const { data } = await api.get('/engagement');
-                setCards(data);
+                let data = null;
+                try {
+                    const home = await getHomeBootstrapData();
+                    data = home?.engagement;
+                } catch {
+                    const res = await api.get('/engagement');
+                    data = res.data;
+                }
+                setCards(Array.isArray(data) ? data : []);
             } catch (error) {
                 console.error("Fetch engagement cards error:", error);
             } finally {
@@ -73,8 +81,10 @@ const CommunityEngagement = () => {
                             <div className="relative z-10 text-center flex flex-col h-full">
                                 <div className="bg-white/20 backdrop-blur-sm rounded-3xl md:rounded-2xl p-6 md:p-3 mb-6 md:mb-3 inline-block group-hover:scale-105 transition-transform duration-300 mx-auto">
                                     <img
-                                        src={item.iconUrl}
+                                        src={optimizeImageUrl(item.iconUrl, { width: 200, quality: 85 })}
                                         alt={`${item.title} icon`}
+                                        loading="lazy"
+                                        decoding="async"
                                         className="w-20 h-20 md:w-12 md:h-12 object-contain mx-auto filter brightness-0 invert"
                                     />
                                 </div>

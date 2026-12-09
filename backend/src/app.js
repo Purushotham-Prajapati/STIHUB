@@ -12,6 +12,11 @@ import engagementRoutes from './routes/engagementRoutes.js';
 import newsRoutes from './routes/newsRoutes.js';
 import livelihoodRoutes from './routes/livelihoodRoutes.js';
 import { getGoogleAuthUrl, googleOAuthCallback } from './controllers/galleryController.js';
+import SliderItem from './models/SliderItem.js';
+import EngagementCard from './models/EngagementCard.js';
+import LivelihoodItem from './models/LivelihoodItem.js';
+import LivelihoodSetting from './models/LivelihoodSetting.js';
+import NewsReport from './models/NewsReport.js';
 import connectDB from './config/db.js';
 
 const app = express();
@@ -95,6 +100,33 @@ app.use('/api/livelihoods', livelihoodRoutes);
 // Direct Google Drive OAuth aliases
 app.get('/api/google-auth-url', getGoogleAuthUrl);
 app.get('/api/google-oauth-callback', googleOAuthCallback);
+
+// Combined homepage bootstrap endpoint (collapses 4 public API round-trips into 1)
+app.get('/api/home-data', async (req, res, next) => {
+    try {
+        const [sliders, engagement, headerDoc, livelihoodItems, news] = await Promise.all([
+            SliderItem.find({ active: true }).sort({ order: 1 }).lean(),
+            EngagementCard.find({}).sort({ order: 1 }).lean(),
+            LivelihoodSetting.findOne().lean(),
+            LivelihoodItem.find({ active: true }).sort({ order: 1, createdAt: 1 }).lean(),
+            NewsReport.find({}).sort({ order: 1, createdAt: -1 }).lean(),
+        ]);
+
+        const header = headerDoc
+            ? { title: headerDoc.title, subtitle: headerDoc.subtitle }
+            : { title: 'Livelihood Capitals', subtitle: 'Sustainable livelihood solutions tailored for rural communities' };
+
+        res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=15, stale-while-revalidate=60');
+        res.json({
+            sliders,
+            engagement,
+            livelihoods: { header, items: livelihoodItems },
+            news,
+        });
+    } catch (error) {
+        next(error);
+    }
+});
 
 
 // Base route

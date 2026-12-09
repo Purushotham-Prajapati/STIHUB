@@ -19,8 +19,11 @@ const getOrCreateHeaderSettings = async () => {
 // @access  Public
 export const getLivelihoods = async (req, res) => {
     try {
-        const header = await getOrCreateHeaderSettings();
-        const items = await LivelihoodItem.find({ active: true }).sort({ order: 1, createdAt: 1 });
+        const [headerDoc, items] = await Promise.all([
+            LivelihoodSetting.findOne().lean(),
+            LivelihoodItem.find({ active: true }).sort({ order: 1, createdAt: 1 }).lean(),
+        ]);
+        const header = headerDoc || await getOrCreateHeaderSettings();
         res.json({
             header: {
                 title: header.title,

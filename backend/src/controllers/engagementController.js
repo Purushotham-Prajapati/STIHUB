@@ -11,7 +11,7 @@ const normalizeCategory = (cat) => {
 // @access  Public
 export const getEngagementCards = async (req, res) => {
     try {
-        const cards = await EngagementCard.find({}).sort({ order: 1 });
+        const cards = await EngagementCard.find({}).sort({ order: 1 }).lean();
         res.json(cards);
     } catch (error) {
         res.status(500).json({ message: 'Failed to fetch engagement cards' });

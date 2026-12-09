@@ -1,12 +1,18 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Navigate, Outlet } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import Loading from './ui/Loading';
 
 const PrivateRoute = () => {
-    const { user, loading } = useAuth();
+    const { user, loading, checked, checkAuth } = useAuth();
 
-    if (loading) {
+    useEffect(() => {
+        if (!user && !checked && !loading) {
+            checkAuth();
+        }
+    }, [user, checked, loading, checkAuth]);
+
+    if (loading || (!user && !checked)) {
         return <Loading />;
     }
 

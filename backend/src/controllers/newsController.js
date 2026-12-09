@@ -5,7 +5,7 @@ import NewsReport from '../models/NewsReport.js';
 // @access  Public
 export const getNews = async (req, res) => {
     try {
-        const news = await NewsReport.find({}).sort({ order: 1, createdAt: -1 });
+        const news = await NewsReport.find({}).sort({ order: 1, createdAt: -1 }).lean();
         res.json(news);
     } catch (error) {
         res.status(500).json({ message: 'Failed to fetch news' });

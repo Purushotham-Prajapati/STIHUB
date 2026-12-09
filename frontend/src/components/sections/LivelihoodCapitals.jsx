@@ -4,18 +4,9 @@ import Section from '../common/Section';
 import SectionTitle from '../common/SectionTitle';
 import AnimatedCard from '../ui/AnimatedCard';
 import { livelihoodCapitals as staticFallback } from '../../constants/data';
-
-const getApiBase = () => {
-    if (typeof window !== 'undefined') {
-        const host = window.location.hostname;
-        if (host === 'localhost' || host === '127.0.0.1') {
-            return 'http://localhost:5000/api';
-        }
-    }
-    return '/api';
-};
-
-const API_BASE = getApiBase();
+import { api } from '../../context/AuthContext';
+import { getHomeBootstrapData } from '../../utils/homeDataCache';
+import { optimizeImageUrl } from '../../utils/imageUtils';
 
 // Skeleton card for loading state
 const SkeletonCard = () => (
@@ -41,9 +32,15 @@ const LivelihoodCapitals = () => {
     useEffect(() => {
         const fetchLivelihoods = async () => {
             try {
-                const res = await fetch(`${API_BASE}/livelihoods`);
-                if (!res.ok) throw new Error('API error');
-                const data = await res.json();
+                let data = null;
+                try {
+                    const home = await getHomeBootstrapData();
+                    data = home?.livelihoods;
+                } catch {
+                    const res = await api.get('/livelihoods');
+                    data = res.data;
+                }
+                if (!data) throw new Error('API error');
                 // Only show active items
                 setCards((data.items || []).filter(item => item.active));
                 if (data.header?.title) setSectionHeader(data.header);
@@ -90,8 +87,10 @@ const LivelihoodCapitals = () => {
                                     {/* Image */}
                                     <div className="relative overflow-hidden h-64 md:h-40 flex-shrink-0">
                                         <img
-                                            src={item.imageUrl || item.image}
+                                            src={optimizeImageUrl(item.imageUrl || item.image, { width: 640, quality: 78 })}
                                             alt={item.title}
+                                            loading="lazy"
+                                            decoding="async"
                                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                                         />
                                         <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
