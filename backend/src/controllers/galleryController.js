@@ -1,16 +1,27 @@
 import fs from 'fs';
 import path from 'path';
+import https from 'https';
 import ImageKit from '@imagekit/nodejs';
 import GalleryItem from '../models/GalleryItem.js';
 import imagekit from '../config/imagekit.js';
 import os from 'os';
 import {
     getDriveClient,
+    getDriveReadClients,
+    markOAuthRefreshTokenInvalid,
     uploadFileToGoogleDrive,
     deleteFileFromGoogleDrive,
     getOAuth2AuthUrl,
     exchangeCodeForTokens,
 } from '../config/googleDrive.js';
+
+const extractGoogleDriveFileId = (url) => {
+    if (!url || typeof url !== 'string') return '';
+    const fileMatch = url.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+    if (fileMatch) return fileMatch[1];
+    const queryMatch = url.match(/drive\.(?:google|usercontent\.google)\.com\/(?:open|uc|download)\?(?:[^#]*&)?id=([a-zA-Z0-9_-]+)/);
+    return queryMatch ? queryMatch[1] : '';
+};
 
 // Use os.tmpdir() (e.g. /tmp) so serverless containers on Vercel/AWS Lambda don't throw EROFS read-only filesystem errors
 const TEMP_CHUNKS_DIR = path.join(os.tmpdir(), 'stihub_chunks');
@@ -438,13 +449,8 @@ export const addVideoByUrl = async (req, res) => {
         const trimmedUrl = videoUrl.trim();
         const normCat = normalizeCategory(category);
 
-        let googleDriveFileId = '';
-        let storageProvider = 'external';
-        const driveMatch = trimmedUrl.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
-        if (driveMatch) {
-            googleDriveFileId = driveMatch[1];
-            storageProvider = 'google-drive';
-        }
+        let googleDriveFileId = extractGoogleDriveFileId(trimmedUrl);
+        let storageProvider = googleDriveFileId ? 'google-drive' : 'external';
 
         const newItem = await GalleryItem.create({
             imageUrl: '',
@@ -542,9 +548,9 @@ export const updateGalleryItem = async (req, res) => {
             if (videoDuration !== undefined) item.videoDuration = videoDuration.trim();
             if (videoUrl !== undefined && videoUrl.trim()) {
                 item.videoUrl = videoUrl.trim();
-                const driveMatch = item.videoUrl.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
-                if (driveMatch) {
-                    item.googleDriveFileId = driveMatch[1];
+                const driveId = extractGoogleDriveFileId(item.videoUrl);
+                if (driveId) {
+                    item.googleDriveFileId = driveId;
                     item.storageProvider = 'google-drive';
                 }
             }
@@ -697,6 +703,159 @@ export const getGoogleDriveStatus = (req, res) => {
     });
 };
 
+// 5-minute metadata cache to eliminate redundant Drive API lookups per video byte-range chunk
+const driveMetaCache = new Map();
+const DRIVE_META_TTL_MS = 5 * 60 * 1000;
+
+const isInvalidGrantError = (err) => {
+    const msg = String(err?.message || '').toLowerCase();
+    const code = String(err?.response?.data?.error || '').toLowerCase();
+    return msg.includes('invalid_grant') || code === 'invalid_grant';
+};
+
+/**
+ * Fetches a byte range directly from Google Drive's public download CDN (no OAuth required for shared files).
+ */
+const fetchPublicDriveStream = (url, rangeHeader, redirects = 0) => {
+    return new Promise((resolve, reject) => {
+        const headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        };
+        if (rangeHeader) headers.Range = rangeHeader;
+
+        const req = https.get(url, { headers, timeout: 15000 }, (upstream) => {
+            if (upstream.statusCode >= 300 && upstream.statusCode < 400 && upstream.headers.location && redirects < 6) {
+                const nextUrl = upstream.headers.location;
+                upstream.resume();
+                return resolve(fetchPublicDriveStream(nextUrl, rangeHeader, redirects + 1));
+            }
+
+            const contentType = String(upstream.headers['content-type'] || '');
+            if (upstream.statusCode >= 400 || contentType.includes('text/html')) {
+                upstream.resume();
+                return reject(new Error(`Public Drive CDN returned ${upstream.statusCode} (${contentType || 'unknown type'})`));
+            }
+
+            resolve({
+                statusCode: upstream.statusCode,
+                headers: upstream.headers,
+                stream: upstream,
+            });
+        });
+
+        req.on('timeout', () => {
+            req.destroy(new Error('Public Drive CDN request timed out'));
+        });
+        req.on('error', reject);
+    });
+};
+
+const getDriveVideoMeta = async (fileId) => {
+    const cached = driveMetaCache.get(fileId);
+    if (cached && (Date.now() - cached.timestamp) < DRIVE_META_TTL_MS) {
+        return cached;
+    }
+
+    const errors = [];
+    const readClients = getDriveReadClients();
+
+    // Try authenticated Google Drive API clients first (Service Account -> OAuth2)
+    for (const { type, client } of readClients) {
+        try {
+            const meta = await client.files.get({
+                fileId,
+                fields: 'id, name, size, mimeType',
+                supportsAllDrives: true,
+            });
+            const fileSize = parseInt(meta.data.size, 10);
+            if (!isNaN(fileSize) && fileSize > 0) {
+                const entry = {
+                    fileSize,
+                    mimeType: meta.data.mimeType || 'video/mp4',
+                    preferredSource: type,
+                    timestamp: Date.now(),
+                };
+                driveMetaCache.set(fileId, entry);
+                return entry;
+            }
+        } catch (err) {
+            if (type === 'oauth2' && isInvalidGrantError(err)) {
+                markOAuthRefreshTokenInvalid();
+            }
+            errors.push(`${type}: ${err.message}`);
+        }
+    }
+
+    // Fallback: public direct CDN probe (works without Drive env vars for public files)
+    try {
+        const probeUrl = `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t`;
+        const probe = await fetchPublicDriveStream(probeUrl, 'bytes=0-0');
+        try { probe.stream.destroy(); } catch {}
+
+        const contentRange = String(probe.headers['content-range'] || '');
+        const totalMatch = contentRange.match(/\/(\d+)$/);
+        const fileSize = totalMatch
+            ? parseInt(totalMatch[1], 10)
+            : parseInt(probe.headers['content-length'], 10);
+
+        if (!isNaN(fileSize) && fileSize > 0) {
+            const entry = {
+                fileSize,
+                mimeType: (probe.headers['content-type'] || 'video/mp4').split(';')[0].trim(),
+                preferredSource: 'public-cdn',
+                timestamp: Date.now(),
+            };
+            driveMetaCache.set(fileId, entry);
+            return entry;
+        }
+    } catch (pubErr) {
+        errors.push(`public-cdn: ${pubErr.message}`);
+    }
+
+    throw new Error(errors.join(' | ') || 'Unable to resolve Google Drive video metadata');
+};
+
+const openDriveMediaStream = async (fileId, rangeHeader, preferredSource) => {
+    const readClients = getDriveReadClients();
+    const candidates = [
+        ...readClients.map(({ type, client }) => ({ type, client })),
+        { type: 'public-cdn', client: null },
+    ];
+
+    if (preferredSource) {
+        candidates.sort((a, b) => (a.type === preferredSource ? -1 : b.type === preferredSource ? 1 : 0));
+    }
+
+    const errors = [];
+    for (const candidate of candidates) {
+        try {
+            if (candidate.type === 'public-cdn') {
+                const publicUrl = `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t`;
+                const publicRes = await fetchPublicDriveStream(publicUrl, rangeHeader);
+                return { source: 'public-cdn', stream: publicRes.stream };
+            }
+
+            const opts = { responseType: 'stream' };
+            if (rangeHeader) {
+                opts.headers = { Range: rangeHeader };
+            }
+            const apiRes = await candidate.client.files.get(
+                { fileId, alt: 'media', supportsAllDrives: true },
+                opts
+            );
+            return { source: candidate.type, stream: apiRes.data };
+        } catch (err) {
+            if (candidate.type === 'oauth2' && isInvalidGrantError(err)) {
+                markOAuthRefreshTokenInvalid();
+            }
+            errors.push(`${candidate.type}: ${err.message}`);
+        }
+    }
+
+    driveMetaCache.delete(fileId);
+    throw new Error(errors.join(' | ') || 'All Drive streaming sources failed');
+};
+
 // @desc    High-performance video streaming from Google Drive with HTTP 206 Byte-Range support
 // @route   GET /api/gallery/stream-drive/:fileId
 // @access  Public
@@ -713,80 +872,115 @@ export const streamGoogleDriveVideo = async (req, res) => {
             return res.status(400).send('Invalid fileId format');
         }
 
-        const drive = getDriveClient();
-
-        // 1. Fetch file metadata
-        const meta = await drive.files.get({
-            fileId,
-            fields: 'id, name, size, mimeType',
-            supportsAllDrives: true,
-        });
-
-        const fileSize = parseInt(meta.data.size, 10);
-        const mimeType = meta.data.mimeType || 'video/mp4';
+        const { fileSize, mimeType, preferredSource } = await getDriveVideoMeta(fileId);
         const range = req.headers.range;
+
+        // Keep chunks <= 2 MB on Vercel (strictly below Vercel's 4.5 MB payload limit & 10s timeout)
+        const MAX_CHUNK_SIZE = process.env.VERCEL ? 2 * 1024 * 1024 : 3 * 1024 * 1024;
 
         // Set security and media delivery headers
         res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+
+        if (req.method === 'HEAD') {
+            res.setHeader('Content-Length', fileSize);
+            res.setHeader('Content-Type', mimeType);
+            return res.status(200).end();
+        }
+
+        const pipeUpstream = (upstream, statusCode, headers) => {
+            let cleanedUp = false;
+            const cleanup = () => {
+                if (cleanedUp) return;
+                cleanedUp = true;
+                try { upstream.destroy(); } catch {}
+            };
+
+            upstream.on('error', (streamErr) => {
+                console.error('Upstream Drive stream error:', streamErr.message);
+                cleanup();
+                if (!res.headersSent) {
+                    res.status(502).send('Error streaming video');
+                } else {
+                    try { res.destroy(); } catch {}
+                }
+            });
+
+            res.on('close', () => {
+                if (!res.writableEnded) cleanup();
+            });
+
+            res.writeHead(statusCode, headers);
+            upstream.pipe(res);
+        };
 
         if (range) {
-            // Parse client requested byte range
-            const parts = range.replace(/bytes=/, '').split('-');
-            const start = parseInt(parts[0], 10);
+            const match = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
+            if (!match || (!match[1] && !match[2])) {
+                res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
+                return res.end();
+            }
 
-            // In low-bandwidth/mobile network environments, capping open-ended ranges
-            // to a 5MB buffer chunk prevents network timeouts, stalls, and excessive buffer memory
-            const CHUNK_SIZE = 5 * 1024 * 1024; // 5 MB
-            const requestedEnd = parts[1] ? parseInt(parts[1], 10) : NaN;
+            let start;
+            let requestedEnd;
+            if (!match[1] && match[2]) {
+                // Suffix byte-range request (e.g. bytes=-500)
+                const suffixLen = parseInt(match[2], 10);
+                start = Math.max(0, fileSize - suffixLen);
+                requestedEnd = fileSize - 1;
+            } else {
+                start = parseInt(match[1], 10);
+                requestedEnd = match[2] ? parseInt(match[2], 10) : NaN;
+            }
+
             const end = !isNaN(requestedEnd)
-                ? Math.min(requestedEnd, fileSize - 1)
-                : Math.min(fileSize - 1, start + CHUNK_SIZE - 1);
+                ? Math.min(requestedEnd, start + MAX_CHUNK_SIZE - 1, fileSize - 1)
+                : Math.min(start + MAX_CHUNK_SIZE - 1, fileSize - 1);
 
-            if (start >= fileSize || start < 0 || end < start) {
+            if (isNaN(start) || start >= fileSize || start < 0 || end < start) {
                 res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
                 return res.end();
             }
 
             const chunksize = (end - start) + 1;
-
-            const driveStream = await drive.files.get(
-                { fileId, alt: 'media', supportsAllDrives: true },
-                {
-                    headers: { Range: `bytes=${start}-${end}` },
-                    responseType: 'stream'
-                }
+            const { source, stream } = await openDriveMediaStream(
+                fileId,
+                `bytes=${start}-${end}`,
+                preferredSource
             );
 
-            res.writeHead(206, {
+            // Cache whichever upstream worked best for faster subsequent range seeks
+            const cachedMeta = driveMetaCache.get(fileId);
+            if (cachedMeta && cachedMeta.preferredSource !== source) {
+                cachedMeta.preferredSource = source;
+            }
+
+            pipeUpstream(stream, 206, {
                 'Content-Range': `bytes ${start}-${end}/${fileSize}`,
                 'Content-Length': chunksize,
                 'Content-Type': mimeType,
             });
-
-            driveStream.data.pipe(res);
-
-            // Clean up upstream connection when client disconnects or skips
-            req.on('close', () => {
-                try { driveStream.data.destroy(); } catch (e) {}
-            });
-        } else {
-            // Full stream (for initial meta or direct downloads)
-            const driveStream = await drive.files.get(
-                { fileId, alt: 'media', supportsAllDrives: true },
-                { responseType: 'stream' }
-            );
-
-            res.writeHead(200, {
-                'Content-Length': fileSize,
+        } else if (process.env.VERCEL && fileSize > MAX_CHUNK_SIZE) {
+            // Avoid Vercel's 4.5 MB limit on un-ranged requests
+            if (req.headers['sec-fetch-dest'] === 'document' || req.headers.accept?.includes('text/html')) {
+                return res.redirect(302, `https://drive.google.com/file/d/${fileId}/view`);
+            }
+            const end = Math.min(MAX_CHUNK_SIZE - 1, fileSize - 1);
+            const { stream } = await openDriveMediaStream(fileId, `bytes=0-${end}`, preferredSource);
+            pipeUpstream(stream, 206, {
+                'Content-Range': `bytes 0-${end}/${fileSize}`,
+                'Content-Length': end + 1,
                 'Content-Type': mimeType,
             });
-
-            driveStream.data.pipe(res);
-
-            req.on('close', () => {
-                try { driveStream.data.destroy(); } catch (e) {}
+        } else {
+            // Local full stream (when no Range header is specified)
+            const { stream } = await openDriveMediaStream(fileId, null, preferredSource);
+            pipeUpstream(stream, 200, {
+                'Content-Length': fileSize,
+                'Content-Type': mimeType,
             });
         }
     } catch (err) {

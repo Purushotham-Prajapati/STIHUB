@@ -60,8 +60,17 @@ app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 // Cookie parser for JWT
 app.use(cookieParser());
 
-// Serverless-resilient MongoDB connection middleware
+// Serverless-resilient MongoDB connection middleware (skip for stateless streaming & health routes)
 app.use(async (req, res, next) => {
+    const reqUrl = req.originalUrl || req.url || '';
+    if (
+        reqUrl === '/' ||
+        reqUrl.includes('/gallery/stream-drive/') ||
+        reqUrl.includes('/gallery/google-drive-status') ||
+        reqUrl.includes('/google-auth-url')
+    ) {
+        return next();
+    }
     try {
         await connectDB();
         next();

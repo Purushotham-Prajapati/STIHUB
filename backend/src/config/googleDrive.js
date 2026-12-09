@@ -1,9 +1,84 @@
 import { drive } from '@googleapis/drive';
-import { OAuth2Client, GoogleAuth } from 'google-auth-library';
+import { OAuth2Client, JWT } from 'google-auth-library';
 import fs from 'fs';
 import path from 'path';
 
 const REDIRECT_URI = 'http://localhost:5000/api/gallery/google-oauth-callback';
+
+const cleanEnv = (val) => (typeof val === 'string' ? val.replace(/^["']|["']$/g, '').trim() : '');
+
+let cachedServiceAccount = { key: '', client: null };
+let cachedOAuth2 = { key: '', client: null };
+let oauthInvalidUntil = 0;
+
+export const markOAuthRefreshTokenInvalid = () => {
+    oauthInvalidUntil = Date.now() + 5 * 60 * 1000;
+};
+
+export const isOAuthRefreshTokenMarkedInvalid = () => Date.now() < oauthInvalidUntil;
+
+/**
+ * Returns a cached Service Account Google Drive client (never expires).
+ */
+export const getServiceAccountDriveClient = () => {
+    const clientEmail = cleanEnv(process.env.GOOGLE_DRIVE_CLIENT_EMAIL);
+    const rawPrivateKey = cleanEnv(process.env.GOOGLE_DRIVE_PRIVATE_KEY);
+    if (!clientEmail || !rawPrivateKey) return null;
+
+    const privateKey = rawPrivateKey.replace(/\\\\n/g, '\n').replace(/\\n/g, '\n');
+    const cacheKey = `${clientEmail}:${privateKey.length}`;
+
+    if (cachedServiceAccount.key === cacheKey && cachedServiceAccount.client) {
+        return cachedServiceAccount.client;
+    }
+
+    const auth = new JWT({
+        email: clientEmail,
+        key: privateKey,
+        scopes: ['https://www.googleapis.com/auth/drive'],
+    });
+    const client = drive({ version: 'v3', auth });
+    cachedServiceAccount = { key: cacheKey, client };
+    return client;
+};
+
+/**
+ * Returns a cached OAuth2 Google Drive client using the saved refresh token.
+ */
+export const getOAuth2DriveClient = () => {
+    const clientId = cleanEnv(process.env.GOOGLE_DRIVE_CLIENT_ID);
+    const clientSecret = cleanEnv(process.env.GOOGLE_DRIVE_CLIENT_SECRET);
+    const refreshToken = cleanEnv(process.env.GOOGLE_DRIVE_REFRESH_TOKEN);
+    if (!clientId || !clientSecret || !refreshToken) return null;
+
+    const cacheKey = `${clientId}:${refreshToken.slice(-12)}`;
+    if (cachedOAuth2.key === cacheKey && cachedOAuth2.client) {
+        return cachedOAuth2.client;
+    }
+
+    const oauth2Client = new OAuth2Client(clientId, clientSecret, REDIRECT_URI);
+    oauth2Client.setCredentials({ refresh_token: refreshToken });
+    const client = drive({ version: 'v3', auth: oauth2Client });
+    cachedOAuth2 = { key: cacheKey, client };
+    return client;
+};
+
+/**
+ * Returns authenticated Drive clients ordered for reading/streaming files.
+ * Prefers Service Account (does not suffer from 7-day OAuth Testing expiration),
+ * falling back to OAuth2 for private files.
+ */
+export const getDriveReadClients = () => {
+    const clients = [];
+    const sa = getServiceAccountDriveClient();
+    if (sa) clients.push({ type: 'service-account', client: sa });
+
+    if (!isOAuthRefreshTokenMarkedInvalid()) {
+        const oauth = getOAuth2DriveClient();
+        if (oauth) clients.push({ type: 'oauth2', client: oauth });
+    }
+    return clients;
+};
 
 /**
  * Returns an authenticated Google Drive client:
@@ -11,30 +86,13 @@ const REDIRECT_URI = 'http://localhost:5000/api/gallery/google-oauth-callback';
  * 2. Falls back to Service Account if OAuth2 is not configured.
  */
 export const getDriveClient = () => {
-    const clientId = process.env.GOOGLE_DRIVE_CLIENT_ID;
-    const clientSecret = process.env.GOOGLE_DRIVE_CLIENT_SECRET;
-    const refreshToken = process.env.GOOGLE_DRIVE_REFRESH_TOKEN;
-
-    // Prefer OAuth2 with Refresh Token (bypasses service account 0-byte quota)
-    if (clientId && clientSecret && refreshToken) {
-        const oauth2Client = new OAuth2Client(clientId, clientSecret, REDIRECT_URI);
-        oauth2Client.setCredentials({ refresh_token: refreshToken });
-        return drive({ version: 'v3', auth: oauth2Client });
+    if (!isOAuthRefreshTokenMarkedInvalid()) {
+        const oauth = getOAuth2DriveClient();
+        if (oauth) return oauth;
     }
 
-    // Fallback: Service account
-    const clientEmail = process.env.GOOGLE_DRIVE_CLIENT_EMAIL;
-    const rawPrivateKey = process.env.GOOGLE_DRIVE_PRIVATE_KEY;
-    if (clientEmail && rawPrivateKey) {
-        const auth = new GoogleAuth({
-            credentials: {
-                client_email: clientEmail,
-                private_key: rawPrivateKey.replace(/\\n/g, '\n'),
-            },
-            scopes: ['https://www.googleapis.com/auth/drive'],
-        });
-        return drive({ version: 'v3', auth });
-    }
+    const sa = getServiceAccountDriveClient();
+    if (sa) return sa;
 
     throw new Error('Google Drive credentials not configured. Please authorize Google Drive in .env.');
 };
@@ -43,8 +101,8 @@ export const getDriveClient = () => {
  * Generates the OAuth2 Authorization URL
  */
 export const getOAuth2AuthUrl = () => {
-    const clientId = process.env.GOOGLE_DRIVE_CLIENT_ID;
-    const clientSecret = process.env.GOOGLE_DRIVE_CLIENT_SECRET;
+    const clientId = cleanEnv(process.env.GOOGLE_DRIVE_CLIENT_ID);
+    const clientSecret = cleanEnv(process.env.GOOGLE_DRIVE_CLIENT_SECRET);
     if (!clientId || !clientSecret) {
         throw new Error('GOOGLE_DRIVE_CLIENT_ID and GOOGLE_DRIVE_CLIENT_SECRET must be set in .env');
     }
@@ -60,8 +118,8 @@ export const getOAuth2AuthUrl = () => {
  * Exchanges auth code for refresh token and saves to .env
  */
 export const exchangeCodeForTokens = async (code) => {
-    const clientId = process.env.GOOGLE_DRIVE_CLIENT_ID;
-    const clientSecret = process.env.GOOGLE_DRIVE_CLIENT_SECRET;
+    const clientId = cleanEnv(process.env.GOOGLE_DRIVE_CLIENT_ID);
+    const clientSecret = cleanEnv(process.env.GOOGLE_DRIVE_CLIENT_SECRET);
     const oauth2Client = new OAuth2Client(clientId, clientSecret, REDIRECT_URI);
     const { tokens } = await oauth2Client.getToken(code);
 
@@ -87,6 +145,8 @@ export const exchangeCodeForTokens = async (code) => {
             console.warn('Could not write token to .env (serverless environment):', writeErr.message);
         }
         process.env.GOOGLE_DRIVE_REFRESH_TOKEN = tokens.refresh_token;
+        oauthInvalidUntil = 0;
+        cachedOAuth2 = { key: '', client: null };
     }
 
     return tokens;
@@ -98,7 +158,7 @@ export const exchangeCodeForTokens = async (code) => {
  */
 export const uploadFileToGoogleDrive = async (filePath, fileName, mimeType = 'video/mp4') => {
     const drive = getDriveClient();
-    const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID;
+    const folderId = cleanEnv(process.env.GOOGLE_DRIVE_FOLDER_ID);
 
     const requestBody = {
         name: fileName,

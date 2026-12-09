@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
     X,
     ZoomIn,
@@ -21,44 +21,9 @@ import AnimatedCard from '../components/ui/AnimatedCard';
 import SEO from '../components/seo/SEO';
 import ImageCanvas from '../components/ui/ImageCanvas';
 import CustomVideoPlayer from '../components/ui/CustomVideoPlayer';
-
-const getApiBase = () => {
-    if (typeof window !== 'undefined') {
-        const host = window.location.hostname;
-        if (host === 'localhost' || host === '127.0.0.1') {
-            return 'http://localhost:5000/api';
-        }
-    }
-    return '/api';
-};
+import { getApiBase, getVideoPlaybackConfig } from '../utils/videoUtils';
 
 const API_BASE = getApiBase();
-
-const getEmbedUrl = (url) => {
-    if (!url) return null;
-    // YouTube links (watch, share, embed) require an iframe embed
-    const ytMatch = url.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/);
-    if (ytMatch) return `https://www.youtube.com/embed/${ytMatch[1]}?autoplay=1`;
-    return null;
-};
-
-const getVideoDirectSrc = (video) => {
-    if (!video) return '';
-    // YouTube links use the iframe embedUrl instead
-    if (video.videoUrl && video.videoUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/)) {
-        return '';
-    }
-    // Google Drive hosted videos stream directly via backend range proxy (no transcoding wait)
-    if (video.googleDriveFileId) {
-        return `${API_BASE}/gallery/stream-drive/${video.googleDriveFileId}`;
-    }
-    const driveMatch = video.videoUrl?.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
-    if (driveMatch) {
-        return `${API_BASE}/gallery/stream-drive/${driveMatch[1]}`;
-    }
-    // Direct ImageKit / MP4 URL
-    return video.videoUrl || '';
-};
 
 const GalleryPage = () => {
     const [galleryItems, setGalleryItems] = useState([]);
@@ -67,7 +32,6 @@ const GalleryPage = () => {
     const [selectedVideo, setSelectedVideo] = useState(null);
     const [loading, setLoading] = useState(true);
     const [linkCopied, setLinkCopied] = useState(false);
-    const videoRef = useRef(null);
 
     const gallerySchema = {
         "@context": "https://schema.org",
@@ -184,8 +148,11 @@ const GalleryPage = () => {
         </div>
     );
 
-    const embedUrl = selectedVideo ? getEmbedUrl(selectedVideo.videoUrl) : null;
-    const directVideoSrc = selectedVideo ? getVideoDirectSrc(selectedVideo) : null;
+    const videoConfig = selectedVideo
+        ? getVideoPlaybackConfig(selectedVideo, API_BASE)
+        : { embedUrl: null, directSrc: '', fallbackEmbedUrl: '', externalUrl: '', driveFileId: '' };
+    const embedUrl = videoConfig.embedUrl;
+    const directVideoSrc = videoConfig.directSrc;
 
     return (
         <div className="pt-24 min-h-screen bg-gray-50">
@@ -416,6 +383,8 @@ const GalleryPage = () => {
                                     poster={selectedVideo.thumbnailUrl || undefined}
                                     title={selectedVideo.title}
                                     autoPlay={true}
+                                    fallbackEmbedUrl={videoConfig.fallbackEmbedUrl}
+                                    externalUrl={videoConfig.externalUrl}
                                     onEnded={handleNextVideo}
                                     className="w-full h-full min-h-[50vh] lg:min-h-[75vh]"
                                 />
@@ -498,9 +467,9 @@ const GalleryPage = () => {
                                             <Clock size={13} className="text-gray-500" /> {selectedVideo.videoDuration}
                                         </span>
                                     )}
-                                    {selectedVideo.googleDriveFileId && (
+                                    {videoConfig.driveFileId && (
                                         <a
-                                            href={`https://drive.google.com/file/d/${selectedVideo.googleDriveFileId}/view`}
+                                            href={videoConfig.externalUrl}
                                             target="_blank"
                                             rel="noopener noreferrer"
                                             className="ml-auto inline-flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 transition-colors"

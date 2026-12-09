@@ -15,7 +15,8 @@ import {
     Loader2,
     Sparkles,
     AlertTriangle,
-    RefreshCw
+    RefreshCw,
+    ExternalLink
 } from 'lucide-react';
 
 /**
@@ -41,6 +42,8 @@ const CustomVideoPlayer = ({
     poster,
     title,
     autoPlay = true,
+    fallbackEmbedUrl = '',
+    externalUrl = '',
     onEnded,
     className = '',
 }) => {
@@ -48,6 +51,8 @@ const CustomVideoPlayer = ({
     const containerRef = useRef(null);
     const controlsTimeoutRef = useRef(null);
     const doubleClickTimeoutRef = useRef(null);
+    const retryTimerRef = useRef(null);
+    const pendingSeekRef = useRef(null);
 
     // Playback state
     const [isPlaying, setIsPlaying] = useState(false);
@@ -71,6 +76,36 @@ const CustomVideoPlayer = ({
     const [hoverPosPercent, setHoverPosPercent] = useState(0);
     const [hasError, setHasError] = useState(false);
     const [errorMessage, setErrorMessage] = useState('');
+    const [retryAttempt, setRetryAttempt] = useState(0);
+    const [hasLoadedMeta, setHasLoadedMeta] = useState(false);
+    const [useEmbedFallback, setUseEmbedFallback] = useState(false);
+
+    const activeSrc = React.useMemo(() => {
+        if (!src) return '';
+        if (retryAttempt <= 0) return src;
+        const sep = src.includes('?') ? '&' : '?';
+        return `${src}${sep}_r=${retryAttempt}`;
+    }, [src, retryAttempt]);
+
+    // Reset player state cleanly whenever the media source changes
+    useEffect(() => {
+        if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+        setIsPlaying(false);
+        setCurrentTime(0);
+        setDuration(0);
+        setBufferedEnd(0);
+        setIsBuffering(Boolean(src));
+        setHasError(false);
+        setErrorMessage('');
+        setRetryAttempt(0);
+        setHasLoadedMeta(false);
+        setUseEmbedFallback(!src && Boolean(fallbackEmbedUrl));
+        pendingSeekRef.current = null;
+
+        return () => {
+            if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+        };
+    }, [src, fallbackEmbedUrl]);
 
     // Sync volume to video element
     useEffect(() => {
@@ -78,10 +113,23 @@ const CustomVideoPlayer = ({
             videoRef.current.volume = volume;
             videoRef.current.muted = isMuted;
         }
-    }, [volume, isMuted]);
+    }, [volume, isMuted, useEmbedFallback]);
+
+    // Watchdog: if HTML5 metadata stalls completely (readyState 0) for > 25s on a Drive video, switch automatically to Drive Embed
+    useEffect(() => {
+        if (useEmbedFallback || hasLoadedMeta || hasError || !fallbackEmbedUrl || !activeSrc) return;
+        const stallTimer = setTimeout(() => {
+            if (!videoRef.current || videoRef.current.readyState === 0) {
+                setIsBuffering(false);
+                setUseEmbedFallback(true);
+            }
+        }, 25000);
+        return () => clearTimeout(stallTimer);
+    }, [useEmbedFallback, hasLoadedMeta, hasError, fallbackEmbedUrl, activeSrc]);
 
     // Handle autoPlay and possible browser autoplay policy restrictions
     useEffect(() => {
+        if (useEmbedFallback || !activeSrc) return;
         const video = videoRef.current;
         if (!video) return;
 
@@ -89,13 +137,18 @@ const CustomVideoPlayer = ({
             const playPromise = video.play();
             if (playPromise !== undefined) {
                 playPromise
-                    .then(() => setIsPlaying(true))
-                    .catch(() => {
+                    .then(() => {
+                        setIsPlaying(true);
+                        setHasError(false);
+                    })
+                    .catch((err) => {
+                        if (err?.name === 'AbortError') return;
                         // Browser blocked unmuted autoplay -> fall back to muted autoplay with prompt
                         video.muted = true;
                         setIsMuted(true);
                         video.play().then(() => {
                             setIsPlaying(true);
+                            setHasError(false);
                             setShowUnmuteHint(true);
                         }).catch(() => {
                             setIsPlaying(false);
@@ -103,7 +156,7 @@ const CustomVideoPlayer = ({
                     });
             }
         }
-    }, [autoPlay, src]);
+    }, [autoPlay, activeSrc, useEmbedFallback]);
 
     // Trigger center icon animation
     const triggerCenterAnimation = (type) => {
@@ -113,44 +166,81 @@ const CustomVideoPlayer = ({
 
     // Toggle Play / Pause
     const togglePlay = useCallback(() => {
+        if (useEmbedFallback) return;
         const video = videoRef.current;
         if (!video) return;
 
         if (video.paused) {
-            video.play();
-            setIsPlaying(true);
-            triggerCenterAnimation('play');
+            const p = video.play();
+            if (p !== undefined) {
+                p.then(() => {
+                    setIsPlaying(true);
+                    triggerCenterAnimation('play');
+                }).catch(() => {
+                    video.muted = true;
+                    setIsMuted(true);
+                    video.play().then(() => {
+                        setIsPlaying(true);
+                        setShowUnmuteHint(true);
+                        triggerCenterAnimation('play');
+                    }).catch(() => {
+                        setIsPlaying(false);
+                    });
+                });
+            } else {
+                setIsPlaying(true);
+                triggerCenterAnimation('play');
+            }
         } else {
             video.pause();
             setIsPlaying(false);
             triggerCenterAnimation('pause');
         }
-    }, []);
+    }, [useEmbedFallback]);
 
-    // Handle video load / streaming error
+    // Handle video load / streaming error with silent auto-retry then Drive embed fallback
     const handleVideoError = () => {
         setIsBuffering(false);
         setIsPlaying(false);
+
+        if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+
+        // Silent transient retries (up to 2 attempts) before escalating
+        if (retryAttempt < 2 && src) {
+            const video = videoRef.current;
+            if (video && video.currentTime > 0) {
+                pendingSeekRef.current = video.currentTime;
+            }
+            setIsBuffering(true);
+            const delayMs = retryAttempt === 0 ? 600 : 1400;
+            retryTimerRef.current = setTimeout(() => {
+                setRetryAttempt((prev) => prev + 1);
+            }, delayMs);
+            return;
+        }
+
+        // Seamless automatic fallback to Google Drive Embed player if available
+        if (fallbackEmbedUrl) {
+            setHasError(false);
+            setUseEmbedFallback(true);
+            return;
+        }
+
         setHasError(true);
         setErrorMessage('Video streaming paused or connection dropped. Click retry to resume playback.');
     };
 
-    // Retry playback
+    // Manual Retry playback
     const handleRetry = () => {
+        if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
         setHasError(false);
+        setUseEmbedFallback(false);
         setIsBuffering(true);
         const video = videoRef.current;
-        if (video) {
-            const savedTime = video.currentTime;
-            video.load();
-            video.currentTime = savedTime;
-            video.play().then(() => {
-                setIsPlaying(true);
-                setIsBuffering(false);
-            }).catch(() => {
-                setIsBuffering(false);
-            });
+        if (video && video.currentTime > 0) {
+            pendingSeekRef.current = video.currentTime;
         }
+        setRetryAttempt((prev) => prev + 1);
     };
 
     // Skip time (+/- seconds)
@@ -174,7 +264,7 @@ const CustomVideoPlayer = ({
         }
     };
 
-    const toggleMute = () => {
+    const toggleMute = useCallback(() => {
         if (isMuted) {
             setIsMuted(false);
             const restore = volume === 0 ? 0.75 : volume;
@@ -190,7 +280,7 @@ const CustomVideoPlayer = ({
             }
         }
         setShowUnmuteHint(false);
-    };
+    }, [isMuted, volume]);
 
     // Change playback speed
     const handleSpeedChange = (speed) => {
@@ -307,8 +397,9 @@ const CustomVideoPlayer = ({
         setHoverTime(null);
     };
 
-    // Keyboard Shortcuts
+    // Keyboard Shortcuts (only when native HTML5 player is active)
     useEffect(() => {
+        if (useEmbedFallback) return;
         const handleKeyDown = (e) => {
             // Do not capture if user is typing in an input or textarea
             if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
@@ -363,7 +454,7 @@ const CustomVideoPlayer = ({
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [togglePlay, skipTime, volume, toggleFullscreen, resetControlsTimer]);
+    }, [useEmbedFallback, togglePlay, skipTime, volume, toggleMute, toggleFullscreen, resetControlsTimer]);
 
     // Fullscreen change listener
     useEffect(() => {
@@ -396,11 +487,62 @@ const CustomVideoPlayer = ({
 
     const handleLoadedMetadata = () => {
         if (!videoRef.current) return;
+        setHasLoadedMeta(true);
+        setIsBuffering(false);
+        setHasError(false);
         setDuration(videoRef.current.duration || 0);
+        if (pendingSeekRef.current !== null && !isNaN(pendingSeekRef.current)) {
+            try {
+                videoRef.current.currentTime = pendingSeekRef.current;
+            } catch {
+                // ignore seek error before playable
+            }
+            pendingSeekRef.current = null;
+        }
     };
 
     const playedPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
     const bufferedPercent = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+
+    if (useEmbedFallback && fallbackEmbedUrl) {
+        return (
+            <div
+                ref={containerRef}
+                className={`relative bg-black select-none overflow-hidden flex items-center justify-center ${className}`}
+                style={{ minHeight: '320px' }}
+            >
+                <iframe
+                    src={fallbackEmbedUrl}
+                    title={title || 'Video Player'}
+                    className="w-full h-full min-h-[50vh] lg:min-h-[75vh] border-0"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                    allowFullScreen
+                />
+                {src && (
+                    <div className="absolute top-3 left-3 z-30 flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={handleRetry}
+                            className="px-2.5 py-1 rounded-lg bg-black/70 hover:bg-black/90 text-white/90 hover:text-white text-[11px] font-semibold border border-white/15 backdrop-blur-md flex items-center gap-1.5 transition-all"
+                            title="Switch back to Native Custom Player"
+                        >
+                            <RefreshCw size={12} /> Native Player
+                        </button>
+                        {externalUrl && (
+                            <a
+                                href={externalUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="px-2.5 py-1 rounded-lg bg-black/70 hover:bg-black/90 text-white/90 hover:text-white text-[11px] font-semibold border border-white/15 backdrop-blur-md flex items-center gap-1 transition-all"
+                            >
+                                <ExternalLink size={12} /> Drive
+                            </a>
+                        )}
+                    </div>
+                )}
+            </div>
+        );
+    }
 
     return (
         <div
@@ -413,16 +555,20 @@ const CustomVideoPlayer = ({
             {/* Native Video Element */}
             <video
                 ref={videoRef}
-                src={src}
+                src={activeSrc}
                 poster={poster}
                 playsInline
                 preload="metadata"
                 onClick={handleVideoClick}
+                onLoadStart={() => setIsBuffering(true)}
                 onTimeUpdate={handleTimeUpdate}
                 onLoadedMetadata={handleLoadedMetadata}
+                onLoadedData={() => { setIsBuffering(false); setHasError(false); }}
+                onCanPlay={() => { setIsBuffering(false); setHasError(false); }}
+                onSeeked={() => setIsBuffering(false)}
                 onWaiting={() => setIsBuffering(true)}
-                onPlaying={() => { setIsBuffering(false); setIsPlaying(true); }}
-                onPause={() => setIsPlaying(false)}
+                onPlaying={() => { setIsBuffering(false); setIsPlaying(true); setHasError(false); }}
+                onPause={() => { setIsPlaying(false); setIsBuffering(false); }}
                 onEnded={() => { setIsPlaying(false); if (onEnded) onEnded(); }}
                 onError={handleVideoError}
                 className="w-full h-full max-h-[85vh] object-contain cursor-pointer"
@@ -438,7 +584,7 @@ const CustomVideoPlayer = ({
                     <p className="text-gray-300 text-xs max-w-sm mb-4 leading-relaxed">
                         {errorMessage || 'Unable to stream video. This may be due to low network bandwidth or connection interruption.'}
                     </p>
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 flex-wrap justify-center">
                         <button
                             type="button"
                             onClick={handleRetry}
@@ -446,9 +592,18 @@ const CustomVideoPlayer = ({
                         >
                             <RefreshCw size={14} /> Retry Playback
                         </button>
-                        {src && (
+                        {fallbackEmbedUrl && (
+                            <button
+                                type="button"
+                                onClick={() => { setHasError(false); setUseEmbedFallback(true); }}
+                                className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-lg transition-all"
+                            >
+                                <Play size={13} fill="white" /> Use Drive Player
+                            </button>
+                        )}
+                        {(externalUrl || src) && (
                             <a
-                                href={src}
+                                href={externalUrl || src}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="px-3.5 py-2 bg-white/10 hover:bg-white/20 text-white rounded-lg text-xs font-semibold transition-all"
@@ -461,7 +616,7 @@ const CustomVideoPlayer = ({
             )}
 
             {/* Centered Buffering Indicator */}
-            {isBuffering && (
+            {isBuffering && !hasError && (
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none bg-black/30 backdrop-blur-xs z-20">
                     <div className="p-4 rounded-full bg-black/60 shadow-xl border border-white/10 flex items-center gap-2 text-white text-xs font-semibold">
                         <Loader2 size={32} className="animate-spin text-blue-400" />
@@ -482,7 +637,7 @@ const CustomVideoPlayer = ({
             )}
 
             {/* Click to Unmute Prompt Banner */}
-            {showUnmuteHint && isMuted && (
+            {showUnmuteHint && isMuted && !hasError && (
                 <button
                     onClick={toggleMute}
                     className="absolute top-4 left-4 z-40 flex items-center gap-2 px-3.5 py-2 bg-blue-600/90 hover:bg-blue-600 text-white text-xs font-bold rounded-full shadow-lg backdrop-blur-md transition-transform hover:scale-105 animate-bounce"
@@ -493,7 +648,7 @@ const CustomVideoPlayer = ({
             )}
 
             {/* Big Initial Play Button when paused */}
-            {!isPlaying && !isBuffering && (
+            {!isPlaying && !isBuffering && !hasError && (
                 <button
                     type="button"
                     onClick={togglePlay}
@@ -504,19 +659,30 @@ const CustomVideoPlayer = ({
                 </button>
             )}
 
-            {/* Top Gradient Overlay with Title */}
+            {/* Top Gradient Overlay with Title & Manual Drive Player option */}
             <div
-                className={`absolute top-0 left-0 right-0 p-4 bg-gradient-to-b from-black/80 via-black/30 to-transparent transition-opacity duration-300 pointer-events-none z-20 ${
+                className={`absolute top-0 left-0 right-0 p-4 bg-gradient-to-b from-black/80 via-black/30 to-transparent transition-opacity duration-300 pointer-events-none z-20 flex items-center justify-between gap-3 ${
                     controlsVisible ? 'opacity-100' : 'opacity-0'
                 }`}
             >
-                {title && (
-                    <div className="flex items-center gap-2">
-                        <Sparkles size={14} className="text-blue-400" />
+                {title ? (
+                    <div className="flex items-center gap-2 min-w-0">
+                        <Sparkles size={14} className="text-blue-400 shrink-0" />
                         <h4 className="text-white text-sm md:text-base font-bold drop-shadow truncate max-w-xl">
                             {title}
                         </h4>
                     </div>
+                ) : <div />}
+
+                {fallbackEmbedUrl && (
+                    <button
+                        type="button"
+                        onClick={() => { setHasError(false); setIsBuffering(false); setUseEmbedFallback(true); }}
+                        className="pointer-events-auto shrink-0 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/25 text-white/85 hover:text-white text-[11px] font-semibold border border-white/15 backdrop-blur-md transition-all"
+                        title="Switch to Google Drive Embed Player"
+                    >
+                        Drive Player
+                    </button>
                 )}
             </div>
 

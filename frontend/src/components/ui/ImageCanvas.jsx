@@ -1,5 +1,7 @@
 import React, { useEffect, useCallback } from 'react';
-import { X, ChevronLeft, ChevronRight, Image as ImageIcon } from 'lucide-react';
+import { X, ChevronLeft, ChevronRight, Image as ImageIcon, Video } from 'lucide-react';
+import CustomVideoPlayer from './CustomVideoPlayer';
+import { getVideoPlaybackConfig } from '../../utils/videoUtils';
 
 const ImageCanvas = ({ 
     isOpen, 
@@ -45,6 +47,8 @@ const ImageCanvas = ({
     if (!isOpen || currentIndex === null || !images[currentIndex]) return null;
 
     const currentImage = images[currentIndex];
+    const isVideo = currentImage.mediaType === 'video';
+    const videoConfig = isVideo ? getVideoPlaybackConfig(currentImage) : null;
 
     return (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/95 backdrop-blur-sm transition-opacity duration-300 animate-fadeIn">
@@ -57,26 +61,49 @@ const ImageCanvas = ({
 
             <div className="relative w-full max-w-7xl max-h-[90vh] flex flex-col lg:flex-row bg-gray-900 rounded-2xl overflow-hidden shadow-2xl">
 
-                {/* Image Section */}
+                {/* Media Section */}
                 <div className="relative flex-grow flex items-center justify-center bg-black lg:w-3/4 min-h-[50vh] lg:min-h-[80vh]">
-                    <img
-                        src={currentImage.imageUrl}
-                        alt={currentImage.title}
-                        className="max-w-full max-h-[80vh] object-contain transition-all duration-500"
-                        key={currentImage._id}
-                    />
+                    {isVideo ? (
+                        videoConfig?.embedUrl ? (
+                            <iframe
+                                src={videoConfig.embedUrl}
+                                title={currentImage.title}
+                                className="w-full h-full min-h-[50vh] lg:min-h-[80vh] border-0"
+                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                                allowFullScreen
+                            />
+                        ) : (
+                            <CustomVideoPlayer
+                                key={currentImage._id}
+                                src={videoConfig?.directSrc || ''}
+                                poster={currentImage.thumbnailUrl || undefined}
+                                title={currentImage.title}
+                                autoPlay={true}
+                                fallbackEmbedUrl={videoConfig?.fallbackEmbedUrl || ''}
+                                externalUrl={videoConfig?.externalUrl || ''}
+                                className="w-full h-full min-h-[50vh] lg:min-h-[80vh]"
+                            />
+                        )
+                    ) : (
+                        <img
+                            src={currentImage.imageUrl}
+                            alt={currentImage.title}
+                            className="max-w-full max-h-[80vh] object-contain transition-all duration-500"
+                            key={currentImage._id}
+                        />
+                    )}
 
                     {images.length > 1 && (
                         <>
                             <button
                                 onClick={(e) => navigateImage('prev', e)}
-                                className="absolute left-4 top-1/2 -translate-y-1/2 bg-black/50 hover:bg-black/80 text-white p-3 rounded-full backdrop-blur-sm transition-all hover:scale-110"
+                                className="absolute left-4 top-1/2 -translate-y-1/2 z-30 bg-black/50 hover:bg-black/80 text-white p-3 rounded-full backdrop-blur-sm transition-all hover:scale-110"
                             >
                                 <ChevronLeft size={24} />
                             </button>
                             <button
                                 onClick={(e) => navigateImage('next', e)}
-                                className="absolute right-4 top-1/2 -translate-y-1/2 bg-black/50 hover:bg-black/80 text-white p-3 rounded-full backdrop-blur-sm transition-all hover:scale-110"
+                                className="absolute right-4 top-1/2 -translate-y-1/2 z-30 bg-black/50 hover:bg-black/80 text-white p-3 rounded-full backdrop-blur-sm transition-all hover:scale-110"
                             >
                                 <ChevronRight size={24} />
                             </button>
@@ -88,7 +115,7 @@ const ImageCanvas = ({
                 <div className="lg:w-1/4 bg-gray-900 border-l border-gray-800 p-8 flex flex-col justify-between overflow-y-auto max-h-[40vh] lg:max-h-none">
                     <div>
                         <div className="flex items-center space-x-3 text-blue-400 mb-4">
-                            <ImageIcon size={20} />
+                            {isVideo ? <Video size={20} /> : <ImageIcon size={20} />}
                             <span className="text-sm font-bold tracking-wider uppercase">{currentImage.category}</span>
                         </div>
 
